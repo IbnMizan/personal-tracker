@@ -3,21 +3,23 @@
 (() => {
   const st = Views.st;
   const D = () => Store.get();
-  const save = () => Store.save();
+  const save = () => { Calc.invalidate(); return Store.save(); };
   const $ = s => document.querySelector(s);
   let tick = null;
 
   /* ---------- rendering ---------- */
   function render() {
+    Calc.invalidate();
     const main = $('#view');
-    document.querySelectorAll('nav [data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === st.view));
-    if (!D()) { $('nav').hidden = true; main.innerHTML = Views.welcome(); return; }
-    $('nav').hidden = false;
-    main.innerHTML = (Views.views[st.view] || Views.views.day)();
+    if (!D()) { $('#side').hidden = true; main.innerHTML = Views.welcome(); return; }
+    $('#side').hidden = false;
+    main.innerHTML = (Views.views[st.view] || Views.views.today)();
+    $('#side').innerHTML = Views.sidebar();
     banner();
     clearInterval(tick);
-    if (st.view === 'day' && D().running) tick = setInterval(() => {
-      const el = $('#elapsed'); if (el && D().running) el.textContent = U.fmtMin(U.minutesBetween(D().running.start, new Date()));
+    if (D().running) tick = setInterval(() => {
+      if (!D().running) return;
+      document.querySelectorAll('.elapsed-live').forEach(el => { el.textContent = U.fmtMin(U.minutesBetween(D().running.start, new Date())); });
     }, 15000);
     const run = D().running;
     document.title = run ? `● ${Calc.projectName(run.projectId)} · Tracker` : 'Personal Tracker';
@@ -33,12 +35,52 @@
     b.hidden = !msgs.length;
     b.innerHTML = msgs.join('<br>');
   }
-  function go(view) { if (st.view === 'report') saveReview(); st.view = view; st.editEntry = st.editHabit = st.editTask = null; location.hash = view; render(); window.scrollTo(0, 0); }
+  function go(view, id) {
+    if (st.view === 'report') saveReview();
+    st.view = Views.views[view] ? view : 'today'; st.project = view === 'project' ? id : null;
+    st.editEntry = st.editHabit = st.editTask = null;
+    const h = st.view === 'project' ? 'project/' + id : st.view;
+    if (location.hash.slice(1) !== h) history.replaceState(null, '', '#' + h);
+    render(); window.scrollTo(0, 0);
+  }
+  // #today, #project/<id>; old links (#day, #tasks) open Today.
+  function fromHash() {
+    const [v, id] = location.hash.slice(1).split('/');
+    if (v === 'project' && id) return ['project', id];
+    if (Views.views[v]) return [v, null];
+    return ['today', null];
+  }
+
+  /* ---------- tasks ---------- */
+  let toastTimer = null;
+  function toast(msg, undo) {
+    const el = $('#toast');
+    el.innerHTML = `<span>${U.esc(msg)}</span>${undo ? '<button class="link" data-act="undo">Undo</button>' : ''}`;
+    el.hidden = false; toast.undo = undo;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; toast.undo = null; }, 6000);
+  }
+  function startTimer(projectId, note) {
+    const r = D().running;
+    if (r) { const end = new Date().toISOString(); if (U.minutesBetween(r.start, end) >= 1) D().entries.push({ id: U.uid(), projectId: r.projectId, start: r.start, end, note: r.note || '' }); }
+    D().running = { projectId, start: new Date().toISOString(), note: note || '' };
+    D().lastProject = projectId; save(); render();
+  }
+  function quickDefaults() {
+    if (st.view === 'project') return { projectId: st.project };
+    if (st.view === 'today') return { due: U.todayKey() };
+    return {};
+  }
+  function openQuickAdd(defaults) {
+    const el = $('#qa');
+    el.innerHTML = `<div class="qa-box" role="dialog" aria-label="Quick add task">${Views.quickAdd(defaults, { autofocus: true })}<p class="muted small">Enter to add · Esc to close</p></div>`;
+    el.hidden = false; el.querySelector('input').focus();
+  }
+  const closeQuickAdd = () => { const el = $('#qa'); el.hidden = true; el.innerHTML = ''; };
 
   /* ---------- exports ---------- */
   function weekExport(wk) {
     const w = Calc.week(wk), pw = Calc.week(U.shiftWeek(wk, -1));
-    const t = x => ({ id: x.id, title: x.title, project: x.projectId ? Calc.projectName(x.projectId) : null, due: x.due || null, doneAt: x.doneAt || null, milestone: !!x.milestone, plannedMin: x.plannedMin ?? null });
+    const t = x => ({ id: x.id, title: x.title, project: x.projectId ? Calc.projectName(x.projectId) : null, due: x.due || null, doneAt: x.doneAt || null, milestone: !!x.milestone, plannedMin: x.plannedMin ?? null, priority: T.prio(x), recurring: !!(x.recur || x.recurOf) });
     return {
       schema: 'personal-tracker.week.v1', week: wk, from: w.from, to: w.to, generated: new Date().toISOString(),
       totals: { trackedMin: w.trackedMin, plannedMin: w.plannedMin, planHitPct: w.planHitPct, habitRate: w.habitRate, habitsDone: w.habitsDone, habitsScheduled: w.habitsScheduled, goodDays: w.goodDays, activeDays: w.activeDays, tasksDone: w.tasks.done.length, tasksMissed: w.tasks.missed.length, tasksPending: w.tasks.pending.length },
@@ -164,7 +206,7 @@
 
   /* ---------- actions (clicks) ---------- */
   const act = {
-    preset: el => { Store.replace(el.dataset.p === 'semester' ? Presets.semester() : Presets.blank()); go('day'); },
+    preset: el => { Store.replace(el.dataset.p === 'semester' ? Presets.semester() : Presets.blank()); go('today'); },
     dayPrev: () => { st.day = U.dateKey(U.addDays(U.parseKey(st.day), -1)); render(); },
     dayNext: () => { st.day = U.dateKey(U.addDays(U.parseKey(st.day), 1)); render(); },
     dayToday: () => { st.day = U.todayKey(); render(); },
@@ -188,9 +230,22 @@
     archiveHabit: el => { const h = D().habits.find(x => x.id === el.dataset.id); h.archived = true; h.archivedOn = U.todayKey(); save(); render(); },
     unarchiveHabit: el => { const h = D().habits.find(x => x.id === el.dataset.id); h.archived = false; delete h.archivedOn; save(); render(); },
     delHabit: el => { if (confirm('Delete this habit and all its history?')) { const id = el.dataset.id; D().habits = D().habits.filter(h => h.id !== id); Object.values(D().habitLog).forEach(l => delete l[id]); save(); render(); } },
-    editTask: el => { st.editTask = el.dataset.id; render(); },
-    dropTask: el => { const t = D().tasks.find(x => x.id === el.dataset.id); t.status = 'dropped'; t.doneAt = U.todayKey(); save(); render(); },
-    delTask: el => { if (confirm('Delete this task?')) { D().tasks = D().tasks.filter(x => x.id !== el.dataset.id); save(); render(); } },
+    editTask: el => { st.editTask = el.dataset.id; render(); const f = document.querySelector('.tedit input[name="title"]'); if (f) f.focus(); },
+    toggleTask: el => {
+      const t = D().tasks.find(x => x.id === el.dataset.id); if (!t) return;
+      if (t.status === 'todo') {
+        const undo = T.complete(t); save(); render();
+        toast(t.recur ? `Done. Next: ${T.dueLabel(t.due)}` : 'Task completed', () => { undo(); save(); render(); });
+      } else { t.status = 'todo'; t.doneAt = null; save(); render(); }
+    },
+    undo: () => { const u = toast.undo; $('#toast').hidden = true; toast.undo = null; if (u) u(); },
+    toToday: el => { const t = D().tasks.find(x => x.id === el.dataset.id); t.due = U.todayKey(); save(); render(); },
+    allToToday: () => { const tk = U.todayKey(); T.open().forEach(t => { if (t.due && t.due < tk) t.due = tk; }); save(); render(); },
+    startTask: el => { const t = D().tasks.find(x => x.id === el.dataset.id); if (t && t.projectId) startTimer(t.projectId, t.title); },
+    startProject: el => startTimer(el.dataset.id, ''),
+    qa: el => openQuickAdd(el.dataset.due ? { due: el.dataset.due, ...(st.view === 'project' ? { projectId: st.project } : {}) } : quickDefaults()),
+    dropTask: el => { const t = D().tasks.find(x => x.id === el.dataset.id); t.status = 'dropped'; t.doneAt = U.todayKey(); st.editTask = null; save(); render(); },
+    delTask: el => { if (confirm('Delete this task?')) { D().tasks = D().tasks.filter(x => x.id !== el.dataset.id); st.editTask = null; save(); render(); } },
     delGoal: el => { if (confirm('Delete this goal?')) { D().goals = D().goals.filter(x => x.id !== el.dataset.id); save(); render(); } },
     goalInc: el => { const g = D().goals.find(x => x.id === el.dataset.id); g.current = Number(g.current || 0) + Number(el.dataset.n); save(); render(); },
     // Typed-but-unsaved review answers are saved first, so they appear in the PDF and the exports.
@@ -231,16 +286,29 @@
     },
     addTask: f => {
       const fd = new FormData(f);
-      D().tasks.push({ id: U.uid(), title: fd.get('title').trim(), projectId: fd.get('projectId') || null, due: fd.get('due') || null,
+      D().tasks.push({ id: U.uid(), title: fd.get('title').trim(), projectId: fd.get('projectId') || null, due: fd.get('due') || null, priority: 4,
         plannedMin: fd.get('plannedMin') ? Number(fd.get('plannedMin')) : null, milestone: fd.get('milestone') === 'on', goalId: f.dataset.goal || null,
         status: 'todo', created: U.todayKey(), doneAt: null });
       save(); render();
     },
     saveTask: f => {
       const fd = new FormData(f); const t = D().tasks.find(x => x.id === f.dataset.id);
-      Object.assign(t, { title: fd.get('title').trim(), projectId: fd.get('projectId') || null, due: fd.get('due') || null,
-        plannedMin: fd.get('plannedMin') ? Number(fd.get('plannedMin')) : null, milestone: fd.get('milestone') === 'on' });
+      const rtext = (fd.get('recur') || '').trim(); const recur = rtext ? T.parseRecur(rtext) : null;
+      if (rtext && !recur) { alert('Repeat not understood. Use e.g. "every day", "every weekday", "every week", "every month" or "every mon, thu".'); return; }
+      Object.assign(t, { title: fd.get('title').trim(), projectId: fd.get('projectId') || null, due: fd.get('due') || null, priority: Number(fd.get('priority')) || 4,
+        recur, plannedMin: fd.get('plannedMin') ? Number(fd.get('plannedMin')) : null, milestone: fd.get('milestone') === 'on' });
+      if (t.recur && !t.due) t.due = T.firstDue(t.recur, U.todayKey());
       st.editTask = null; save(); render();
+    },
+    quick: f => {
+      const x = T.parse(f.q.value, { due: f.dataset.due || null, projectId: f.dataset.project || null });
+      if (!x.title) { f.q.focus(); return; }
+      D().tasks.push({ id: U.uid(), title: x.title, projectId: x.projectId, due: x.due, priority: x.priority, recur: x.recur, plannedMin: x.plannedMin,
+        milestone: x.milestone, goalId: null, status: 'todo', created: U.todayKey(), doneAt: null });
+      const inModal = !!f.closest('#qa');
+      save(); if (inModal) closeQuickAdd(); render();
+      toast(`Added${x.due ? ' · ' + T.dueLabel(x.due) : ''}${x.projectId ? ' · ' + Calc.projectName(x.projectId) : ' · Inbox'}`);
+      if (!inModal) { const again = document.querySelector('#view form[data-form="quick"] input'); if (again) again.focus(); }
     },
     saveHabit: f => {
       const fd = new FormData(f);
@@ -293,12 +361,13 @@
       if (mode === 'replace' && !confirm('Replace ALL current data with this backup?')) return;
       mode === 'replace' ? Store.replace(d) : Store.merge(d); alert('Import complete.'); render();
     }),
-    importFirst: el => readFile(el, d => { Store.replace(d); go('day'); })
+    importFirst: el => readFile(el, d => { Store.replace(d); go('today'); })
   };
 
   /* ---------- wiring ---------- */
   document.addEventListener('click', ev => {
-    const nav = ev.target.closest('[data-view]'); if (nav) { go(nav.dataset.view); return; }
+    if (ev.target.id === 'qa') { closeQuickAdd(); return; }
+    const nav = ev.target.closest('[data-view]'); if (nav) { go(nav.dataset.view, nav.dataset.id); return; }
     const el = ev.target.closest('[data-act]'); if (el && act[el.dataset.act]) { ev.preventDefault(); act[el.dataset.act](el); }
   });
   document.addEventListener('submit', ev => {
@@ -306,12 +375,28 @@
     ev.preventDefault(); form[f.dataset.form](f, ev.submitter);
   });
   document.addEventListener('change', ev => { const el = ev.target.closest('[data-change]'); if (el && change[el.dataset.change]) change[el.dataset.change](el); });
-  window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (Views.views[v] && v !== st.view) { st.view = v; render(); } });
+  document.addEventListener('input', ev => {
+    const el = ev.target.closest('[data-input="qaPreview"]'); if (!el) return;
+    const f = el.form, pv = f.querySelector('.qa-preview');
+    if (pv) pv.innerHTML = Views.previewHtml(T.parse(el.value, { due: f.dataset.due || null, projectId: f.dataset.project || null }));
+  });
+  document.addEventListener('toggle', ev => { if (ev.target.dataset && ev.target.dataset.toggle === 'showDone') st.showDone = ev.target.open; }, true);
+  document.addEventListener('keydown', ev => {
+    const typing = ev.target.closest('input, textarea, select, [contenteditable]');
+    if (ev.key === 'Escape') {
+      if (!$('#qa').hidden) { closeQuickAdd(); return; }
+      if (st.editTask || st.editEntry) { st.editTask = st.editEntry = null; render(); }
+      return;
+    }
+    if (typing || ev.ctrlKey || ev.metaKey || ev.altKey || !D()) return;
+    if (ev.key === 'q' || ev.key === 'Q') { ev.preventDefault(); openQuickAdd(quickDefaults()); }
+  });
+  window.addEventListener('hashchange', () => { const [v, id] = fromHash(); if (v !== st.view || id !== st.project) { st.view = v; st.project = id; render(); } });
   window.addEventListener('storage', ev => { if (ev.key === Store.KEY) { Store.load(); render(); } }); // other tab changed data
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && st.view === 'day') render(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#qa').hidden && !st.editTask) render(); });
 
   Store.load();
-  const v = location.hash.slice(1); if (Views.views[v]) st.view = v;
+  [st.view, st.project] = fromHash();
   render();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

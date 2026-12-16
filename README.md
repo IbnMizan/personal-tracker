@@ -14,7 +14,7 @@ A local-first tracker for time, habits, tasks and goals, with a GitHub-style con
 |---|---|
 | Time tracking | Live timer or manual entries per project; projects are grouped into areas; edit and delete past entries |
 | Habits | Yes/no habits and number habits (e.g. screen time ≤ 120 min) on chosen weekdays; streaks; 7- and 30-day rates |
-| Tasks & milestones | Due dates, planned minutes, milestones; overdue tasks are marked as **missed** automatically |
+| Tasks (Todoist-style) | Sidebar with Inbox, Today, Upcoming and one page per subject. **Quick add** (press `Q`): `BST hand trace tomorrow p1 #ADS 45m` sets date, priority, subject and planned minutes. Priorities P1–P4, recurring tasks (`every day`, `every weekday`, `every mon, thu`, `every month`), undo after completing, ▶ starts the timer for a task. Overdue tasks are marked as **missed** automatically |
 | Goals | Hours in a project or area, habit completion %, linked tasks, or a manual counter, with expected-pace comparison |
 | Weekly plan | Planned hours per project (a default plan plus per-week overrides) vs. actual time |
 | Dashboard | KPIs, 12-month contribution heatmap, planned vs. actual, habit adherence, 30-day and 12-week trends |
@@ -45,7 +45,7 @@ The code is public on GitHub Pages; **your data is not**. It never leaves the br
 
 ## Weekly routine
 
-1. Every day: log time (timer or manual) and tick habits on the **Day** page (about 1–2 minutes).
+1. Every day: work from **Today** (tasks on the left; timer, daily boxes and time log on the right). About 1–2 minutes of admin.
 2. Sunday: open **Weekly report**, answer the three review questions, click **Save as PDF**, then **Export JSON**.
 3. Hand the JSON to whoever (or whatever) does your weekly analysis.
 
@@ -57,7 +57,8 @@ css/styles.css        layout, light/dark theme, print styles for the PDF report
 js/util.js            dates, ISO weeks, formatting, CSV, downloads
 js/store.js           persistence, import (merge/replace), schema migration
 js/presets.js         starting configurations (semester preset, empty)
-js/calc.js            time, habit, task, goal and weekly calculations
+js/tasks.js           quick-add parser, priorities, recurring dates
+js/calc.js            time, habit, task, goal and weekly calculations (memoised per render)
 js/charts.js          dependency-free SVG charts (heatmap, bars, columns, lines)
 js/views.js           all screens
 js/app.js             routing, actions, forms, exports

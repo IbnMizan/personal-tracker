@@ -3,11 +3,11 @@
 const Views = (() => {
   const e = U.esc;
   const D = () => Store.get();
-  const st = { view: 'day', day: U.todayKey(), week: U.isoWeek(new Date()), editEntry: null, editHabit: null, editTask: null };
+  const st = { view: 'today', project: null, day: U.todayKey(), week: U.isoWeek(new Date()), editEntry: null, editHabit: null, editTask: null, showDone: false };
 
   /* ---------- shared bits ---------- */
-  function projectOptions(selected, { blank = false } = {}) {
-    let out = blank ? '<option value="">— none —</option>' : '';
+  function projectOptions(selected, { blank = false, blankLabel = '— none —' } = {}) {
+    let out = blank ? `<option value="">${e(blankLabel)}</option>` : '';
     for (const a of D().areas.filter(a => !a.archived)) {
       const ps = D().projects.filter(p => p.areaId === a.id && !p.archived);
       if (!ps.length) continue;
@@ -25,82 +25,206 @@ const Views = (() => {
     return `<span class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${U.signed(d, unit)}</span>`;
   };
 
-  /* ================= DAY ================= */
-  function day() {
+  /* ================= SIDEBAR ================= */
+  function sidebar() {
+    const today = U.todayKey(), open = T.open();
+    const nToday = open.filter(t => t.due && t.due <= today).length;
+    const nInbox = open.filter(t => !t.projectId).length;
+    const nUp = open.filter(t => t.due && t.due > today && t.due <= T.plus(today, 6)).length;
+    const cur = (v, id) => (st.view === v && (!id || st.project === id) ? ' active' : '');
+    const item = (v, icon, label, n, extra = '') => `<button class="side-item${cur(v)}" data-view="${v}" ${extra}><span class="side-ic">${icon}</span><span class="side-l">${e(label)}</span>${n ? `<span class="side-n">${n}</span>` : ''}</button>`;
+    const r = D().running;
+    const timer = r ? `<div class="side-timer"><span class="dot-live"></span><span class="side-l">${e(Calc.projectName(r.projectId))}${r.note ? ` · <span class="muted">${e(r.note)}</span>` : ''}</span>
+      <span class="elapsed-live">${U.fmtMin(U.minutesBetween(r.start, new Date()))}</span><button class="link danger" data-act="stop">Stop</button></div>` : '';
+    const areas = D().areas.filter(a => !a.archived).map(a => {
+      const ps = D().projects.filter(p => p.areaId === a.id && !p.archived);
+      if (!ps.length) return '';
+      return `<div class="side-group">${e(a.name)}</div>` + ps.map(p => {
+        const n = open.filter(t => t.projectId === p.id).length;
+        return `<button class="side-item${cur('project', p.id)}" data-view="project" data-id="${p.id}"><span class="side-ic"><i class="pdot" style="--c:${e(p.color)}"></i></span><span class="side-l">${e(p.name)}</span>${n ? `<span class="side-n">${n}</span>` : ''}</button>`;
+      }).join('');
+    }).join('');
+    return `<div class="side-top"><div class="brand"><img src="icon.svg" alt="" width="22" height="22"> Tracker</div>
+      <button class="btn primary add-btn" data-act="qa" title="Quick add (Q)">＋ Add task <kbd>Q</kbd></button></div>
+      ${timer}
+      <nav>${item('inbox', '📥', 'Inbox', nInbox)}${item('today', '📅', 'Today', nToday)}${item('upcoming', '🗓', 'Upcoming', nUp)}</nav>
+      <div class="side-sep"></div>
+      <nav class="side-projects">${areas}</nav>
+      <div class="side-sep"></div>
+      <nav>${item('habits', '✓', 'Habits')}${item('goals', '🎯', 'Goals')}${item('dashboard', '📊', 'Dashboard')}${item('report', '🧾', 'Weekly report')}${item('history', '🕘', 'History')}${item('settings', '⚙', 'Settings')}</nav>`;
+  }
+
+  /* ================= TASK ROWS ================= */
+  function taskRow(t, { showProject = true, showDate = true } = {}) {
+    if (st.editTask === t.id) return taskEdit(t);
+    const s = Calc.taskState(t), p = T.prio(t), done = t.status === 'done' || t.status === 'dropped';
+    const meta = [];
+    if (showDate && t.due) meta.push(`<span class="due ${done ? '' : T.dueClass(t.due)}">📅 ${e(T.dueLabel(t.due))}</span>`);
+    if (t.recur) meta.push(`<span class="muted">↻ ${e(T.recurLabel(t.recur))}</span>`);
+    if (t.plannedMin) meta.push(`<span class="muted">⏱ ${U.fmtMin(t.plannedMin)}</span>`);
+    if (s === 'dropped') meta.push('<span class="badge">dropped</span>');
+    const canTime = t.projectId && !done && Calc.project(t.projectId);
+    return `<div class="trow p${p} ${s}">
+      <button class="tcheck" data-act="toggleTask" data-id="${t.id}" aria-label="${done ? 'Mark open' : 'Complete'}" title="${done ? 'Mark open' : 'Complete'}">${done ? '✓' : ''}</button>
+      <div class="tmain" data-act="editTask" data-id="${t.id}" title="Click to edit">
+        <div class="ttitle">${t.milestone ? '<span class="ms">◆</span> ' : ''}${e(t.title)}</div>
+        ${meta.length ? `<div class="tmeta">${meta.join('')}</div>` : ''}</div>
+      <div class="tact">
+        ${s === 'missed' ? `<button class="link small" data-act="toToday" data-id="${t.id}" title="Move to today">→ Today</button>` : ''}
+        ${canTime ? `<button class="icon-btn" data-act="startTask" data-id="${t.id}" title="Start timer for this task">▶</button>` : ''}
+      </div>
+      ${showProject && t.projectId ? `<span class="tproj">${chip(t.projectId)}</span>` : ''}</div>`;
+  }
+  function taskEdit(t) {
+    const pr = T.prio(t);
+    return `<form data-form="saveTask" data-id="${t.id}" class="tedit">
+      <input name="title" value="${e(t.title)}" required maxlength="200" aria-label="Task name">
+      <div class="row small">
+        <select name="projectId" aria-label="Project">${projectOptions(t.projectId, { blank: true, blankLabel: '📥 Inbox' })}</select>
+        <input type="date" name="due" value="${t.due || ''}" aria-label="Due date">
+        <select name="priority" aria-label="Priority">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === pr ? 'selected' : ''}>Priority ${n}</option>`).join('')}</select>
+        <input name="recur" value="${e(T.recurLabel(t.recur))}" placeholder="Repeat: every day / every mon, thu" aria-label="Repeat" class="w-recur">
+        <input type="number" name="plannedMin" min="0" placeholder="Minutes" value="${t.plannedMin ?? ''}" aria-label="Planned minutes">
+        <label><input type="checkbox" name="milestone" ${t.milestone ? 'checked' : ''}> milestone</label></div>
+      <div class="row"><button class="btn primary">Save</button><button type="button" class="btn" data-act="cancelEdit">Cancel</button><span class="spacer"></span>
+        ${t.status === 'todo' ? `<button type="button" class="link" data-act="dropTask" data-id="${t.id}">Drop</button>` : ''}
+        <button type="button" class="link danger" data-act="delTask" data-id="${t.id}">Delete</button></div></form>`;
+  }
+  function quickAdd({ due = '', projectId = '' } = {}, { autofocus = false } = {}) {
+    return `<form data-form="quick" class="qadd" data-due="${e(due)}" data-project="${e(projectId)}">
+      <span class="qadd-plus">＋</span><input name="q" placeholder="Add task, e.g. BST hand trace tomorrow p1 #ADS 45m" autocomplete="off" data-input="qaPreview" maxlength="300" ${autofocus ? 'autofocus' : ''}>
+      <button class="btn primary">Add</button><div class="qa-preview small">${previewHtml(T.parse('', { due: due || null, projectId: projectId || null }))}</div></form>`;
+  }
+  function previewHtml(x) {
+    const bits = [];
+    if (x.due) bits.push(`<span class="due ${T.dueClass(x.due)}">📅 ${e(T.dueLabel(x.due))}</span>`);
+    if (x.projectId) bits.push(chip(x.projectId)); else bits.push('<span class="muted">📥 Inbox</span>');
+    if (x.priority < 4) bits.push(`<span class="pflag p${x.priority}">⚑ P${x.priority}</span>`);
+    if (x.recur) bits.push(`<span class="muted">↻ ${e(T.recurLabel(x.recur))}</span>`);
+    if (x.plannedMin) bits.push(`<span class="muted">⏱ ${U.fmtMin(x.plannedMin)}</span>`);
+    if (x.milestone) bits.push('<span class="muted">◆ milestone</span>');
+    return bits.join('') + '<span class="spacer"></span><span class="muted hint">today · tomorrow · mon · 12 jan · p1–p4 · #subject · 45m · every mon · !ms</span>';
+  }
+  const list = (tasks, opts) => tasks.map(t => taskRow(t, opts)).join('');
+  function section(title, tasks, { cls = '', extra = '', opts = {}, empty = '' } = {}) {
+    if (!tasks.length && !empty) return '';
+    return `<section class="tsec ${cls}">${title ? `<div class="tsec-h"><h3>${title} <span class="muted small">${tasks.length || ''}</span></h3>${extra}</div>` : ''}
+      ${tasks.length ? list(tasks, opts) : `<p class="muted small empty">${empty}</p>`}</section>`;
+  }
+  function doneSection(tasks) {
+    if (!tasks.length) return '';
+    return `<details class="tsec done-sec" ${st.showDone ? 'open' : ''} data-toggle="showDone"><summary><h3>Completed <span class="muted small">${tasks.length}</span></h3></summary>${list(tasks.slice(0, 40))}</details>`;
+  }
+  const head = (title, sub = '') => `<div class="vhead"><h2>${title}</h2>${sub ? `<span class="muted small">${sub}</span>` : ''}</div>`;
+  const plannedSum = ts => ts.reduce((s, t) => s + (Number(t.plannedMin) || 0), 0);
+
+  /* ================= TODAY ================= */
+  function today() {
+    const tk = U.todayKey(), open = T.open();
+    const overdue = open.filter(t => t.due && t.due < tk).sort(T.byDue);
+    const todays = open.filter(t => t.due === tk).sort(T.byPrio);
+    const done = D().tasks.filter(t => t.status === 'done' && t.doneAt === tk);
+    const pm = plannedSum(todays);
+    return `<div class="split"><div class="tasks-col">
+      ${head('Today', `${e(U.fmtDateLong(tk))} · ${todays.length} task${todays.length === 1 ? '' : 's'}${pm ? ' · ' + U.fmtMin(pm) + ' planned' : ''}`)}
+      ${section('Overdue', overdue, { cls: 'warn', extra: overdue.length > 1 ? '<button class="link small" data-act="allToToday">Move all to today</button>' : '' })}
+      ${section(overdue.length ? 'Today' : '', todays, { opts: { showDate: false }, empty: overdue.length ? 'Nothing else due today.' : 'Nothing due today. Add a task below or press Q.' })}
+      ${quickAdd({ due: tk })}
+      ${doneSection(done)}</div>
+      <aside class="log-col">${logPanel()}</aside></div>`;
+  }
+
+  // Time tracking + daily boxes for one day (st.day): what the old Day page did.
+  function logPanel() {
     const k = st.day, today = U.todayKey(), isToday = k === today;
-    const entries = Calc.entriesOn(k);
-    const total = Calc.minutesOn(k);
+    const entries = Calc.entriesOn(k), total = Calc.minutesOn(k);
     const r = D().running;
     let timer;
     if (!D().projects.some(p => !p.archived)) timer = '<p class="muted">Add a project in Settings first.</p>';
-    else if (r) {
-      timer = `<div class="running"><div>${chip(r.projectId)} <span class="muted">${e(r.note || '')}</span></div>
-        <div class="elapsed" id="elapsed">${U.fmtMin(U.minutesBetween(r.start, new Date()))}</div>
-        <div class="muted small">since ${U.hhmm(r.start)}</div>
-        <button class="btn danger" data-act="stop">Stop</button></div>`;
-    } else {
-      timer = `<form data-form="start" class="row">
-        <select name="projectId" required>${projectOptions(D().lastProject)}</select>
-        <input name="note" placeholder="What exactly? (output target)" maxlength="200">
-        <button class="btn primary">Start</button></form>`;
-    }
-    const habits = D().habits.filter(h => Calc.habitScheduled(h, k));
-    const hd = Calc.dayHabits(k);
+    else if (r) timer = `<div class="running"><div>${chip(r.projectId)} <span class="muted">${e(r.note || '')}</span></div>
+        <div class="elapsed elapsed-live">${U.fmtMin(U.minutesBetween(r.start, new Date()))}</div>
+        <div class="muted small">since ${U.hhmm(r.start)}</div><button class="btn danger" data-act="stop">Stop</button></div>`;
+    else timer = `<form data-form="start" class="row"><select name="projectId" required>${projectOptions(D().lastProject)}</select>
+        <input name="note" placeholder="What exactly? (output target)" maxlength="200"><button class="btn primary">Start</button></form>`;
+    const habits = D().habits.filter(h => Calc.habitScheduled(h, k)), hd = Calc.dayHabits(k);
     const habitRows = habits.map(h => {
       const v = Calc.habitValue(h, k);
       if (h.type === 'check') return `<label class="habit ${v === true ? 'on' : ''}"><input type="checkbox" data-change="habit" data-id="${h.id}" ${v === true ? 'checked' : ''}> <span>${e(h.name)}</span></label>`;
       const tgt = h.target != null && h.target !== '' ? `<span class="muted small">${h.direction === 'max' ? '≤' : '≥'} ${e(h.target)} ${e(h.unit || '')}</span>` : '<span class="muted small">tracked</span>';
       return `<label class="habit num ${Calc.habitDone(h, k) ? 'on' : ''}"><span>${e(h.name)}</span><input type="number" step="any" inputmode="decimal" value="${v ?? ''}" data-change="habitNum" data-id="${h.id}"> <span class="muted small">${e(h.unit || '')}</span> ${tgt}</label>`;
     }).join('') || '<p class="muted">No habits scheduled. Add them under Habits.</p>';
-
     const rows = entries.map(en => {
-      if (st.editEntry === en.id) return `<tr><td colspan="5"><form data-form="saveEntry" data-id="${en.id}" class="row">
+      if (st.editEntry === en.id) return `<form data-form="saveEntry" data-id="${en.id}" class="row log-edit">
         <select name="projectId">${projectOptions(en.projectId)}</select>
         <input type="time" name="from" value="${U.hhmm(en.start)}" required><input type="time" name="to" value="${U.hhmm(en.end)}" required>
         <input name="note" value="${e(en.note || '')}" placeholder="Note"><button class="btn primary">Save</button>
-        <button type="button" class="btn" data-act="cancelEdit">Cancel</button></form></td></tr>`;
-      return `<tr><td class="nowrap">${U.hhmm(en.start)}–${U.hhmm(en.end)}</td><td>${chip(en.projectId)}</td><td class="num">${U.fmtMin(Calc.entryMin(en))}</td>
-        <td>${e(en.note || '')}</td><td class="actions"><button class="link" data-act="editEntry" data-id="${en.id}">Edit</button><button class="link danger" data-act="delEntry" data-id="${en.id}">Delete</button></td></tr>`;
+        <button type="button" class="btn" data-act="cancelEdit">Cancel</button></form>`;
+      return `<div class="log-row"><span class="nowrap small muted">${U.hhmm(en.start)}–${U.hhmm(en.end)}</span>${chip(en.projectId)}<span class="log-note small">${e(en.note || '')}</span>
+        <span class="num small">${U.fmtMin(Calc.entryMin(en))}</span><button class="link small" data-act="editEntry" data-id="${en.id}">Edit</button><button class="link small danger" data-act="delEntry" data-id="${en.id}">✕</button></div>`;
     }).join('');
-
-    const tasks = D().tasks.filter(t => t.status === 'todo' && (t.due ? t.due <= k : isToday))
-      .sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
-    const taskRows = tasks.map(t => taskLine(t, k)).join('') || '<p class="muted">Nothing due.</p>';
-
-    return `<div class="toolbar"><button class="btn" data-act="dayPrev" aria-label="Previous day">‹</button>
-      <h2>${e(U.fmtDateLong(k))}</h2><button class="btn" data-act="dayNext" aria-label="Next day">›</button>
-      ${isToday ? '' : '<button class="btn" data-act="dayToday">Today</button>'}
-      <span class="spacer"></span><span class="pill">Tracked ${U.fmtMin(total)}</span><span class="pill">Habits ${hd.done}/${hd.scheduled}</span></div>
-    <div class="grid2">
-      <section class="card"><h3>Timer</h3>${isToday ? timer : '<p class="muted">The live timer is for today. Use manual entry for other days.</p>'}
-        <h4>Add time manually</h4>
+    return `<div class="daynav"><button class="btn sm" data-act="dayPrev" aria-label="Previous day">‹</button><strong>${isToday ? 'Today' : e(U.fmtDate(k))}</strong>
+        <button class="btn sm" data-act="dayNext" aria-label="Next day">›</button>${isToday ? '' : '<button class="btn sm" data-act="dayToday">Today</button>'}
+        <span class="spacer"></span><span class="pill">${U.fmtMin(total)}</span><span class="pill">Boxes ${hd.done}/${hd.scheduled}</span></div>
+      <section class="card"><h3>Timer</h3>${isToday ? timer : '<p class="muted small">The live timer is for today. Use manual entry for other days.</p>'}
+        <details class="top-gap"><summary class="small muted">Add time manually</summary>
         <form data-form="addEntry" class="row"><select name="projectId" required>${projectOptions(D().lastProject)}</select>
           <input type="time" name="from" required aria-label="From"><input type="time" name="to" required aria-label="To">
-          <input name="note" placeholder="Note" maxlength="200"><button class="btn">Add</button></form></section>
-      <section class="card"><h3>Habits <span class="muted small">${hd.done}/${hd.scheduled}</span></h3><div class="habits">${habitRows}</div></section>
-    </div>
-    <section class="card scroll"><h3>Time log</h3>${rows ? `<table class="tbl"><thead><tr><th>Time</th><th>Project</th><th class="num">Duration</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">No time logged.</p>'}</section>
-    <section class="card"><h3>Tasks due</h3>${taskRows}
-      <form data-form="addTask" class="row top-gap"><input name="title" placeholder="New task" required maxlength="200">
-      <select name="projectId">${projectOptions(null, { blank: true })}</select><input type="date" name="due" value="${k}">
-      <button class="btn">Add task</button></form></section>`;
+          <input name="note" placeholder="Note" maxlength="200"><button class="btn">Add</button></form></details></section>
+      <section class="card"><h3>Daily boxes <span class="muted small">${hd.done}/${hd.scheduled}</span></h3><div class="habits">${habitRows}</div></section>
+      <section class="card"><h3>Time log <span class="muted small">${U.fmtMin(total)}</span></h3>${rows || '<p class="muted small">No time logged.</p>'}</section>`;
   }
 
-  function taskLine(t, refKey = U.todayKey()) {
-    const s = Calc.taskState(t, refKey);
-    if (st.editTask === t.id) return `<form data-form="saveTask" data-id="${t.id}" class="row task-edit">
-      <input name="title" value="${e(t.title)}" required><select name="projectId">${projectOptions(t.projectId, { blank: true })}</select>
-      <input type="date" name="due" value="${t.due || ''}"><input type="number" name="plannedMin" min="0" placeholder="Planned min" value="${t.plannedMin ?? ''}">
-      <label class="small"><input type="checkbox" name="milestone" ${t.milestone ? 'checked' : ''}> milestone</label>
-      <button class="btn primary">Save</button><button type="button" class="btn" data-act="cancelEdit">Cancel</button></form>`;
-    return `<div class="task ${s}"><input type="checkbox" data-change="task" data-id="${t.id}" ${t.status === 'done' ? 'checked' : ''} aria-label="Done">
-      <span class="t-title">${t.milestone ? '◆ ' : ''}${e(t.title)}</span>
-      ${t.projectId ? chip(t.projectId) : ''}${t.due ? `<span class="muted small">${U.fmtDate(t.due)}</span>` : ''}
-      ${t.plannedMin ? `<span class="muted small">${U.fmtMin(t.plannedMin)}</span>` : ''}
-      ${s === 'missed' ? '<span class="badge bad">missed</span>' : ''}${s === 'dropped' ? '<span class="badge">dropped</span>' : ''}
-      <span class="spacer"></span><button class="link" data-act="editTask" data-id="${t.id}">Edit</button>
-      ${t.status === 'todo' ? `<button class="link" data-act="dropTask" data-id="${t.id}">Drop</button>` : ''}
-      <button class="link danger" data-act="delTask" data-id="${t.id}">Delete</button></div>`;
+  /* ================= UPCOMING ================= */
+  function upcoming() {
+    const tk = U.todayKey(), open = T.open(), days = 14;
+    const overdue = open.filter(t => t.due && t.due < tk).sort(T.byDue);
+    let out = head('Upcoming', 'next 14 days') + section('Overdue', overdue, { cls: 'warn' });
+    for (let i = 0; i < days; i++) {
+      const k = T.plus(tk, i), ts = open.filter(t => t.due === k).sort(T.byPrio), pm = plannedSum(ts);
+      const label = `${U.parseKey(k).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}${i === 0 ? ' · Today' : i === 1 ? ' · Tomorrow' : ''}`;
+      out += `<section class="tsec day-sec ${U.parseKey(k).getDay() === 1 ? 'week-start' : ''}"><div class="tsec-h"><h3>${e(label)} <span class="muted small">${ts.length || ''}${pm ? ' · ' + U.fmtMin(pm) : ''}</span></h3></div>
+        ${list(ts, { showDate: false })}<button class="add-line" data-act="qa" data-due="${k}">＋ Add task</button></section>`;
+    }
+    const later = open.filter(t => t.due && t.due >= T.plus(tk, days)).sort(T.byDue);
+    out += section('Later', later);
+    return `<div class="tasks-col wide">${out}</div>`;
+  }
+
+  /* ================= INBOX ================= */
+  function inbox() {
+    const ts = T.open().filter(t => !t.projectId).sort(T.byDue);
+    const done = D().tasks.filter(t => !t.projectId && t.status !== 'todo').sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
+    return `<div class="tasks-col wide">${head('Inbox', 'tasks without a subject')}${quickAdd({})}
+      ${section('', ts, { empty: 'Inbox zero.' })}${doneSection(done)}</div>`;
+  }
+
+  /* ================= PROJECT ================= */
+  function project() {
+    const p = Calc.project(st.project);
+    if (!p) { st.view = 'today'; return today(); }
+    const tk = U.todayKey(), open = T.open().filter(t => t.projectId === p.id);
+    const overdue = open.filter(t => t.due && t.due < tk).sort(T.byDue);
+    const dated = open.filter(t => t.due && t.due >= tk).sort(T.byDue);
+    const nodate = open.filter(t => !t.due).sort(T.byPrio);
+    const done = D().tasks.filter(t => t.projectId === p.id && t.status !== 'todo').sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
+    const w = Calc.week(U.isoWeek(new Date())), wp = w.projects.find(x => x.id === p.id) || { actualMin: 0, plannedMin: 0 };
+    const goal = D().goals.find(g => g.projectId === p.id);
+    const gp = goal ? Calc.goalProgress(goal) : null, pace = goal ? Calc.goalPace(goal) : null;
+    const running = D().running && D().running.projectId === p.id;
+    return `<div class="tasks-col wide">
+      <div class="vhead"><h2><i class="pdot big" style="--c:${e(p.color)}"></i> ${e(p.name)}</h2><span class="spacer"></span>
+        ${running ? '<button class="btn danger" data-act="stop">Stop timer</button>' : `<button class="btn" data-act="startProject" data-id="${p.id}">▶ Start timer</button>`}</div>
+      <div class="pstats">
+        <div><span class="muted small">This week</span><strong>${U.fmtH(wp.actualMin)}</strong><span class="muted small">${wp.plannedMin ? 'of ' + U.fmtH(wp.plannedMin) + ' planned' : 'no plan'}</span></div>
+        ${goal ? `<div class="pgoal"><span class="muted small">${e(goal.title)}${goal.deadline ? ' · by ' + e(U.fmtDate(goal.deadline)) : ''}</span>${Charts.bar(gp.pct, pace != null && gp.pct < pace - 10 ? 'var(--bad)' : null)}
+          <span class="small">${gp.unit === 'h' ? gp.current.toFixed(1) : gp.current} / ${e(gp.target)} ${e(gp.unit)} · ${gp.pct}%${pace != null ? ` <span class="muted">(pace ${pace}%)</span>` : ''}</span></div>` : ''}
+      </div>
+      ${quickAdd({ projectId: p.id })}
+      ${section('Overdue', overdue, { cls: 'warn', opts: { showProject: false } })}
+      ${section('Scheduled', dated, { opts: { showProject: false } })}
+      ${section('No date', nodate, { opts: { showProject: false } })}
+      ${!open.length ? '<p class="muted empty">No open tasks for this subject.</p>' : ''}
+      ${doneSection(done)}</div>`;
   }
 
   /* ================= HABITS ================= */
@@ -124,7 +248,7 @@ const Views = (() => {
         <td class="num">${tracked ? '–' : Calc.streak(h)}</td><td class="num">${tracked ? '–' : U.fmtPct(r7.rate)}</td><td class="num">${tracked ? '–' : U.fmtPct(r30.rate)}</td></tr>`;
     }).join('');
     const archived = D().habits.filter(h => h.archived);
-    return `<div class="toolbar"><h2>Habits</h2><span class="spacer"></span><span class="muted small">Click a cell to tick a past day. Number habits are entered on the Day page.</span></div>
+    return `<div class="toolbar"><h2>Habits</h2><span class="spacer"></span><span class="muted small">Click a cell to tick a past day. Number habits are entered on the Today page.</span></div>
     <section class="card scroll"><table class="tbl habits-grid"><thead><tr><th>Habit</th>${head}<th class="num">Streak</th><th class="num">7 d</th><th class="num">30 d</th></tr></thead><tbody>${body || `<tr><td colspan="${days.length + 4}" class="muted">No habits yet.</td></tr>`}</tbody></table></section>
     <section class="card"><h3>New habit</h3>${habitForm(null)}</section>
     ${archived.length ? `<section class="card"><h3>Archived</h3>${archived.map(h => `<div class="row">${e(h.name)} <span class="spacer"></span><button class="link" data-act="unarchiveHabit" data-id="${h.id}">Restore</button><button class="link danger" data-act="delHabit" data-id="${h.id}">Delete forever</button></div>`).join('')}</section>` : ''}`;
@@ -141,31 +265,6 @@ const Views = (() => {
       <input type="number" step="any" name="target" placeholder="Target" title="Leave empty to just track the number" value="${h && h.target != null ? e(h.target) : ''}">
       <input name="unit" placeholder="Unit (min, €, pages…)" value="${e(h ? h.unit || '' : '')}" maxlength="12"></div>
       <div class="row"><button class="btn primary">${h ? 'Save' : 'Add habit'}</button>${h ? '<button type="button" class="btn" data-act="cancelEdit">Cancel</button>' : ''}</div></form>`;
-  }
-
-  /* ================= TASKS ================= */
-  function tasks() {
-    const today = U.todayKey();
-    const all = D().tasks.slice().sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
-    const g = { missed: [], today: [], week: [], later: [], nodate: [], done: [] };
-    const weekEnd = U.dateKey(U.addDays(new Date(), 7));
-    for (const t of all) {
-      const s = Calc.taskState(t);
-      if (s === 'done' || s === 'dropped') g.done.push(t);
-      else if (s === 'missed') g.missed.push(t);
-      else if (!t.due) g.nodate.push(t);
-      else if (t.due === today) g.today.push(t);
-      else if (t.due <= weekEnd) g.week.push(t);
-      else g.later.push(t);
-    }
-    g.done.sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
-    const sec = (title, list, cls = '') => list.length ? `<section class="card ${cls}"><h3>${title} <span class="muted small">${list.length}</span></h3>${list.map(t => taskLine(t)).join('')}</section>` : '';
-    return `<div class="toolbar"><h2>Tasks & milestones</h2></div>
-    <section class="card"><form data-form="addTask" class="row"><input name="title" placeholder="Task or milestone" required maxlength="200">
-      <select name="projectId">${projectOptions(null, { blank: true })}</select><input type="date" name="due">
-      <input type="number" name="plannedMin" min="0" placeholder="Planned min"><label class="small"><input type="checkbox" name="milestone"> milestone</label>
-      <button class="btn primary">Add</button></form></section>
-    ${sec('Missed (overdue)', g.missed, 'warn')}${sec('Today', g.today)}${sec('Next 7 days', g.week)}${sec('Later', g.later)}${sec('No date', g.nodate)}${sec('Done & dropped', g.done.slice(0, 40))}`;
   }
 
   /* ================= GOALS ================= */
@@ -194,7 +293,7 @@ const Views = (() => {
       Start <input type="date" name="start" value="${U.todayKey()}"> Deadline <input type="date" name="deadline"></div>
       <div class="row"><button class="btn primary">Add goal</button></div></form>
       <p class="muted small">For a "tasks" goal, add its tasks in the box that appears below once the goal exists.</p></section>
-    ${D().goals.filter(g => g.type === 'tasks').map(g => `<section class="card"><h3>Tasks for: ${e(g.title)}</h3>${D().tasks.filter(t => t.goalId === g.id).map(t => taskLine(t)).join('') || '<p class="muted">None yet.</p>'}
+    ${D().goals.filter(g => g.type === 'tasks').map(g => `<section class="card"><h3>Tasks for: ${e(g.title)}</h3>${D().tasks.filter(t => t.goalId === g.id).map(t => taskRow(t)).join('') || '<p class="muted">None yet.</p>'}
       <form data-form="addTask" data-goal="${g.id}" class="row top-gap"><input name="title" placeholder="New task for this goal" required><input type="date" name="due"><button class="btn">Add</button></form></section>`).join('')}`;
   }
 
@@ -209,6 +308,7 @@ const Views = (() => {
     const fw = Calc.firstWeek();
     const weeks = []; for (let i = 11; i >= 0; i--) { const k2 = U.shiftWeek(wk, -i); if (k2 >= fw) weeks.push(Calc.week(k2)); }
     const habitRows = D().habits.filter(h => !h.archived && Calc.counts(h)).map(h => ({ label: h.name.split('·')[0].split(':')[0].trim().slice(0, 24), value: Calc.habitRate(h, U.dateKey(U.addDays(new Date(), -29)), today).rate || 0, color: 'var(--good)' }));
+    const goalsCompact = D().goals.map(g => { const p = Calc.goalProgress(g); const pace = Calc.goalPace(g); return `<div class="goal compact"><div class="row small"><strong>${e(g.title)}</strong><span class="spacer"></span>${p.pct}%${pace != null ? ` <span class="muted">(pace ${pace}%)</span>` : ''}</div>${Charts.bar(p.pct, pace != null && p.pct < pace - 10 ? 'var(--bad)' : null)}</div>`; }).join('') || '<p class="muted">No goals.</p>';
     return `<div class="toolbar"><h2>Dashboard</h2><span class="spacer"></span><span class="muted small">${e(weekLabel(wk))}</span></div>
     <div class="kpis">
       ${kpi('Tracked this week', U.fmtH(w.trackedMin), `plan ${U.fmtH(w.plannedMin)} ${delta(+(w.trackedMin / 60).toFixed(1), +(pw.trackedMin / 60).toFixed(1), ' h', 1)}`)}
@@ -217,6 +317,10 @@ const Views = (() => {
       ${kpi('Good days (6+/7)', `${w.goodDays}/7`)}
       ${kpi('Tasks', `${w.tasks.done.length} done`, `${w.tasks.missed.length} missed · ${w.tasks.pending.length} pending`)}
       ${kpi('Active-day streak', activeStreak + ' d')}
+    </div>
+    <div class="grid2">
+      <section class="card"><h3>Tasks <span class="muted small">open, by priority</span></h3>${taskStats()}</section>
+      <section class="card"><h3>Goals</h3>${goalsCompact}</section>
     </div>
     <section class="card scroll"><h3>Contribution calendar <span class="muted small">last 12 months · habits + tracked time</span></h3>
       ${Charts.heatmap(from, today, Calc.dayLevel, dayTitle)}
@@ -231,7 +335,16 @@ const Views = (() => {
       <section class="card"><h3>Hours per week</h3>${Charts.line(weeks.map(x => ({ label: x.week, short: x.week.slice(5), value: +(x.trackedMin / 60).toFixed(1) })), { fmt: v => v + ' h' })}</section>
       <section class="card"><h3>Habit rate per week</h3>${Charts.line(weeks.map(x => ({ label: x.week, short: x.week.slice(5), value: x.habitRate })), { fmt: v => v + '%', max: 100 })}</section>
     </div>
-    <section class="card"><h3>Goals</h3>${D().goals.map(g => { const p = Calc.goalProgress(g); const pace = Calc.goalPace(g); return `<div class="goal compact"><div class="row small"><strong>${e(g.title)}</strong><span class="spacer"></span>${p.pct}%${pace != null ? ` <span class="muted">(pace ${pace}%)</span>` : ''}</div>${Charts.bar(p.pct, pace != null && p.pct < pace - 10 ? 'var(--bad)' : null)}</div>`; }).join('') || '<p class="muted">No goals.</p>'}</section>`;
+`;
+  }
+  function taskStats() {
+    const tk = U.todayKey(), open = T.open();
+    const rows = [1, 2, 3, 4].map(n => {
+      const ts = open.filter(t => T.prio(t) === n);
+      return `<div class="prow"><span class="pflag p${n}">⚑ P${n}</span><span class="num">${ts.length} open</span><span class="num ${ts.some(t => t.due && t.due < tk) ? 'bad-t' : 'muted'}">${ts.filter(t => t.due && t.due < tk).length} overdue</span><span class="num muted">${ts.filter(t => t.due === tk).length} today</span></div>`;
+    }).join('');
+    const days = []; for (let i = 13; i >= 0; i--) { const k = T.plus(tk, -i); days.push({ label: U.fmtDate(k), short: String(U.parseKey(k).getDate()), value: D().tasks.filter(t => t.status === 'done' && t.doneAt === k).length, color: 'var(--good)' }); }
+    return rows + `<h4>Completed per day, last 14 days</h4>${Charts.columns(days, { fmt: v => v + ' done', height: 70 })}`;
   }
 
   /* ================= WEEKLY REPORT ================= */
@@ -247,7 +360,7 @@ const Views = (() => {
       return `<td class="c small">${v ?? ''}</td>`;
     }).join('')}<td class="num">${h.type === 'number' && h.target == null ? (h.average != null ? 'Ø ' + h.average : '–') : U.fmtPct(h.rate)}</td>
       <td class="num">${h.type === 'number' && h.target == null ? '' : delta(h.rate, (pw.habits.find(x => x.id === h.id) || {}).rate, ' pp')}</td></tr>`).join('');
-    const tl = list => list.map(t => `<li>${t.milestone ? '◆ ' : ''}${e(t.title)}${t.projectId ? ' · ' + e(Calc.projectName(t.projectId)) : ''}${t.due ? ` <span class="muted">(${U.fmtDate(t.due)})</span>` : ''}</li>`).join('') || '<li class="muted">none</li>';
+    const tl = list => list.map(t => `<li>${T.prio(t) < 4 ? `<span class="pflag p${T.prio(t)}">⚑</span> ` : ''}${t.milestone ? '◆ ' : ''}${e(t.title)}${t.projectId ? ' · ' + e(Calc.projectName(t.projectId)) : ''}${t.due ? ` <span class="muted">(${U.fmtDate(t.due)})</span>` : ''}</li>`).join('') || '<li class="muted">none</li>';
     const dayPts = w.byDay.map(d => ({ label: U.fmtDate(d.date), short: U.parseKey(d.date).toLocaleDateString(undefined, { weekday: 'short' }), value: d.minutes }));
     const areaMin = {}; w.projects.forEach(p => { areaMin[p.area || '—'] = (areaMin[p.area || '—'] || 0) + p.actualMin; });
     const areaColor = n => (D().areas.find(a => a.name === n) || { color: 'var(--accent)' }).color;
@@ -348,6 +461,6 @@ const Views = (() => {
       <label class="btn">Restore a backup… <input type="file" accept="application/json,.json" data-change="importFirst" hidden></label></div></section>`;
   }
 
-  const views = { day, habits, tasks, goals, dashboard, report, history, settings };
-  return { st, views, welcome };
+  const views = { today, upcoming, inbox, project, habits, goals, dashboard, report, history, settings };
+  return { st, views, welcome, sidebar, quickAdd, previewHtml };
 })();
