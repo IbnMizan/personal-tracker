@@ -11,10 +11,20 @@ const Calc = (() => {
 
   const entryDay = e => U.dateKey(new Date(e.start));
   const entryMin = e => U.minutesBetween(e.start, e.end);
-  const entriesOn = key => D().entries.filter(e => entryDay(e) === key).sort((a, b) => a.start.localeCompare(b.start));
+  // Per-render memo: entries indexed by day, minutes per day, weekly summaries. Cleared by invalidate() after every change.
+  let memo = null;
+  function M() {
+    if (memo) return memo;
+    const byDay = {};
+    for (const e of D().entries) (byDay[entryDay(e)] = byDay[entryDay(e)] || []).push(e);
+    Object.values(byDay).forEach(l => l.sort((a, b) => a.start.localeCompare(b.start)));
+    return (memo = { byDay, min: {}, week: {} });
+  }
+  const invalidate = () => { memo = null; };
+  const entriesOn = key => (M().byDay[key] || []).slice();
   const entriesIn = (fromKey, toKey) => D().entries.filter(e => { const k = entryDay(e); return k >= fromKey && k <= toKey; });
 
-  function minutesOn(key) { return entriesOn(key).reduce((s, e) => s + entryMin(e), 0); }
+  function minutesOn(key) { const m = M().min; if (m[key] == null) m[key] = (M().byDay[key] || []).reduce((s, e) => s + entryMin(e), 0); return m[key]; }
   function minutesByProject(fromKey, toKey) {
     const m = {};
     for (const e of entriesIn(fromKey, toKey)) m[e.projectId] = (m[e.projectId] || 0) + entryMin(e);
@@ -132,7 +142,8 @@ const Calc = (() => {
   }
 
   /* ---------- weekly summary (used by dashboard, report, history, export) ---------- */
-  function week(wk) {
+  function week(wk) { const m = M().week; return m[wk] || (m[wk] = weekCalc(wk)); }
+  function weekCalc(wk) {
     const days = U.weekDays(wk);
     const from = days[0], to = days[6];
     const byProject = minutesByProject(from, to);
@@ -183,5 +194,5 @@ const Calc = (() => {
   }
   return { project, area, projectName, projectColor, areaOf, entryDay, entryMin, entriesOn, entriesIn, minutesOn, minutesByProject, minutesByArea,
     habitScheduled, habitValue, habitDone, counts, scheduledHabits, dayHabits, habitRate, streak, dayScore, dayLevel, taskState, planFor,
-    goalProgress, goalPace, week, firstWeek };
+    goalProgress, goalPace, week, firstWeek, invalidate };
 })();

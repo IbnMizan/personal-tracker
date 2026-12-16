@@ -11,26 +11,21 @@
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
-  <header class="top no-print">
-    <div class="brand"><img src="icon.svg" alt="" width="24" height="24"> Tracker</div>
-    <nav hidden>
-      <button data-view="day">Day</button>
-      <button data-view="habits">Habits</button>
-      <button data-view="tasks">Tasks</button>
-      <button data-view="goals">Goals</button>
-      <button data-view="dashboard">Dashboard</button>
-      <button data-view="report">Weekly report</button>
-      <button data-view="history">History</button>
-      <button data-view="settings">Settings</button>
-    </nav>
-  </header>
-  <div id="banner" class="banner no-print" hidden></div>
-  <main id="view"></main>
-  <footer class="no-print muted small">Data stays in this browser. Back it up from Settings.</footer>
+  <div class="app">
+    <aside id="side" class="side no-print" hidden></aside>
+    <div class="mainwrap">
+      <div id="banner" class="banner no-print" hidden></div>
+      <main id="view"></main>
+      <footer class="no-print muted small">Data stays in this browser. Back it up from Settings. Press Q to add a task.</footer>
+    </div>
+  </div>
+  <div id="qa" class="qa-overlay no-print" hidden></div>
+  <div id="toast" class="toast no-print" role="status" hidden></div>
 
   <script src="js/util.js"></script>
   <script src="js/store.js"></script>
   <script src="js/presets.js"></script>
+  <script src="js/tasks.js"></script>
   <script src="js/calc.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/views.js"></script>
